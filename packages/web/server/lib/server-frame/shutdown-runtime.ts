@@ -71,12 +71,14 @@ interface ShutdownDependencies {
   getRelayReconcileTimer: () => Timer | null;
   getSpacesHost?: () => Close | null;
   stopFolderWatches?: Cleanup;
+  stopDeepSeek?: Cleanup;
   stopExecCommands?: Cleanup;
 }
 
 export const createGracefulShutdownRuntime = (dependencies: ShutdownDependencies) => {
   const {
     process,
+    stopDeepSeek = () => {},
     shutdownTimeoutMs,
     getExitOnShutdown,
     getIsShuttingDown,
@@ -165,6 +167,7 @@ export const createGracefulShutdownRuntime = (dependencies: ShutdownDependencies
     const exitProcess = isBoolean(options.exitProcess) ? options.exitProcess : getExitOnShutdown();
 
     const cleanupOperations = [
+      stopDeepSeek,
       stopExecCommands,
       () => clearInterval(getRelayReconcileTimer() ?? undefined),
       () => getGuestSurfaceRuntime()?.stop(),

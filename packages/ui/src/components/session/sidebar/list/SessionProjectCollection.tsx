@@ -33,7 +33,7 @@ import type { SessionTreeItemProps } from '../sessions/SessionTreeItem';
 import { useArchivedAutoFolders } from '../folders/useArchivedAutoFolders';
 import { ProjectSessionSelectionEffect } from '../projects/useProjectSessionSelection';
 import type { WorktreeMetadata } from '@/types/worktree';
-import { buildActiveSessionNode, listedAsRoot, useSessionProjectCollection } from './sessionCollection';
+import { buildActiveSessionNode, isSidebarChat, isUngroupedHarnessChat, listedAsRoot, useSessionProjectCollection } from './sessionCollection';
 import { useChildStoreManager } from '@/sync/sync-context';
 import { useGlobalSyncStore } from '@/sync/global-sync-store';
 import { createSessionOwnershipIndex } from '../sessions/sessionOwnership';
@@ -196,7 +196,7 @@ const VisibleSessionProjects: React.FC<SessionProjectCollectionProps> = ({ topol
   const searchKnownDirectories = React.useMemo(() => {
     if (topology.isVSCode && topology.knownDirectories.size > 0) return topology.knownDirectories;
     const directories = new Set(collection.knownDirectories);
-    if (knownChatsRoot) for (const session of allSearchSessions) if (isChatDirectoryPath(session.directory)) directories.add(session.directory);
+    if (knownChatsRoot) for (const session of allSearchSessions) if (isSidebarChat(session)) directories.add(session.directory);
     return directories;
   }, [allSearchSessions, collection.knownDirectories, knownChatsRoot, topology.isVSCode, topology.knownDirectories]);
   const searchScope = React.useMemo(() => resolveSidebarSearchScope({
@@ -355,7 +355,7 @@ const VisibleSessionProjects: React.FC<SessionProjectCollectionProps> = ({ topol
       .map((directory) => ({ scopeKey: directory, directory }));
     return {
       id: 'managed-chats',
-      label: '',
+      label: collection.chatSessions.some(isUngroupedHarnessChat) ? t('sessions.sidebar.activity.ungroupedTitle') : '',
       branch: null,
       description: null,
       isMain: true,
@@ -368,11 +368,11 @@ const VisibleSessionProjects: React.FC<SessionProjectCollectionProps> = ({ topol
         .filter((session) => !session.time?.archived && listedAsRoot(session, collection.nestedSessionIds, showSubagentSessions))
         .map((session) => buildActiveSessionNode(collection.childrenMap, session)),
     };
-  }, [collection.chatSessions, collection.childrenMap, collection.nestedSessionIds, knownChatsRoot, showSubagentSessions, topology.isVSCode]);
+  }, [collection.chatSessions, collection.childrenMap, collection.nestedSessionIds, knownChatsRoot, t, showSubagentSessions, topology.isVSCode]);
   const archivedChatGroup = React.useMemo<SessionGroup | null>(() => {
     if (!chatGroup || !topology.isVSCode || !view.showInlineArchived) return null;
     const sessions = collection.archivedSessions
-      .filter((session) => isChatDirectoryPath(session.directory) && !session.parentID)
+      .filter((session) => isSidebarChat(session) && !session.parentID)
       .map((session) => ({ session, children: [], worktree: null }));
     if (sessions.length === 0) return null;
     return { ...chatGroup, id: 'managed-chats-archived', label: t('sessions.sidebar.grouping.archived'), isMain: false, isArchivedBucket: true, directory: null, folderScopeKey: null, sessions, folderScopes: [] };
@@ -542,7 +542,7 @@ const VisibleSessionProjects: React.FC<SessionProjectCollectionProps> = ({ topol
   const { getTimeOrderedSessions } = collection;
   const sectionCandidates = React.useMemo(() => {
     const sessionRef = (session: Session): SidebarWorkRef => {
-      const chat = isChatDirectoryPath(session.directory);
+      const chat = isSidebarChat(session);
       const ref = chat ? undefined : workIndex.bySessionId.get(session.id);
       return ref?.kind === 'session' && ref.rootSessionId === session.id
         ? ref
@@ -555,7 +555,7 @@ const VisibleSessionProjects: React.FC<SessionProjectCollectionProps> = ({ topol
       ? collection.orderedSessions.filter((session) => {
         if (!isPinnedRoot(session)) return false;
         const pinList = getSessionPinList(session);
-        return pinList === DEFAULT_PIN_LIST || (pinList === null && !isChatDirectoryPath(session.directory));
+        return pinList === DEFAULT_PIN_LIST || (pinList === null && !isSidebarChat(session));
       })
       : [];
     const pinnedWorktrees = showPinned
@@ -586,8 +586,8 @@ const VisibleSessionProjects: React.FC<SessionProjectCollectionProps> = ({ topol
     const pinned = [...pinnedSessions.map(sessionRef), ...pinnedWorktrees];
     if (!customTimeSections) return { pinned, work: listed, all: [] };
     const all = orderSidebarWorks(getTimeOrderedSessions(), workIndex, (session) => (
-      !session.time?.archived && !collection.goneArchivedIds.has(session.id) && (!isChatDirectoryPath(session.directory) || (customPinSections && isPinnedRoot(session)) || (focusSection !== null && listedAsRoot(session, collection.nestedSessionIds, showSubagentSessions)))
-    ), worktreeArchive.anchors, (session) => isChatDirectoryPath(session.directory) ? sessionRef(session) : undefined);
+      !session.time?.archived && !collection.goneArchivedIds.has(session.id) && (!isSidebarChat(session) || (customPinSections && isPinnedRoot(session)) || (focusSection !== null && listedAsRoot(session, collection.nestedSessionIds, showSubagentSessions)))
+    ), worktreeArchive.anchors, (session) => isSidebarChat(session) ? sessionRef(session) : undefined);
     const seen = new Set(all.map((ref) => ref.key));
     const unstarted = workIndex.groupWorks.filter((ref) => !seen.has(ref.key));
     const leads = (ref: SidebarWorkRef): boolean => ref.kind === 'group' && Boolean(ref.group.space && liveSpaceIds.has(ref.group.space.id));
@@ -659,7 +659,7 @@ const VisibleSessionProjects: React.FC<SessionProjectCollectionProps> = ({ topol
   const buildZoneItems = React.useCallback((zone: readonly Session[]) => {
     if (zone.length === 0) return EMPTY_ZONE_ITEMS;
     const locations = resolveSidebarSessionLocations({
-      sessions: zone.filter((session) => !isChatDirectoryPath(session.directory)),
+      sessions: zone.filter((session) => !isSidebarChat(session)),
       projects: topology.projects,
       ownerBySessionId: ownership.bySessionId,
       spaceLabelById,
@@ -708,7 +708,7 @@ const VisibleSessionProjects: React.FC<SessionProjectCollectionProps> = ({ topol
       orderedSessions: collection.orderedSessions,
       workIndex,
       archive: worktreeArchive,
-      include: (session) => !session.time?.archived && !isChatDirectoryPath(session.directory),
+      include: (session) => !session.time?.archived && !isSidebarChat(session),
       isExcluded: (ref) => listedKeys.has(ref.key) || inClaimedProject(ref.projectId) || isFiledInFolder(ref, folderByMember),
       isLiveSpace: (ref) => ref.kind === 'group' && Boolean(ref.group.space && liveSpaceIds.has(ref.group.space.id)),
       orderValueOf: (session) => getSessionLifecycleOrderValue(session, collection.sessionOrderRanks),

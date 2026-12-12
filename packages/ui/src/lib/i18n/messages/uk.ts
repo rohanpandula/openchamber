@@ -804,6 +804,7 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.empty.noMatches.title": "Немає відповідних сесій",
   "sessions.sidebar.empty.noMatches.description": "Спробуйте інший заголовок або гілку.",
   "sessions.sidebar.activity.chatsTitle": "Чати",
+  'sessions.sidebar.activity.ungroupedTitle': 'Без групи',
   "sessions.sidebar.activity.chatsEmpty": "Чатів ще немає.",
   "sessions.sidebar.timeline.noSessionsYet": "Сесій ще немає",
   "chat.chatInput.chooseProject": "Вибрати проєкт",

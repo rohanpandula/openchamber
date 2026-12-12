@@ -15,6 +15,7 @@ import { createProjectIdFromPath, projectConfigFileStemOf } from '../projects/pr
 import { createSettingsRuntime } from './settings-runtime.js';
 
 const createRuntime = async ({
+  sanitizeProjects = (projects) => Array.isArray(projects) ? projects : [],
   mergePersistedSettings = (_current, changes) => changes,
   onManagedPluginSettingsChanged = undefined,
   onPermissionDefaultModeChanged = undefined,
@@ -33,7 +34,7 @@ const createRuntime = async ({
     path,
     crypto,
     SETTINGS_FILE_PATH: settingsFilePath,
-    sanitizeProjects: (projects) => Array.isArray(projects) ? projects : [],
+    sanitizeProjects,
     sanitizeSettingsUpdate: (settings) => settings,
     mergePersistedSettings,
     normalizeSettingsPaths: (settings) => ({ settings, changed: false }),
@@ -938,6 +939,34 @@ describe('settings runtime', () => {
       ]);
       const stored = JSON.parse(await fsPromises.readFile(settingsFilePath, 'utf8'));
       expect(stored).toMatchObject({ lightThemeId: 'queued-first', darkThemeId: 'after-queued-first' });
+    } finally { await cleanup(); }
+  });
+
+  it('updates a registered workspace label without losing project or navigation fields', async () => {
+    const { runtime, settingsFilePath, cleanup } = await createRuntime();
+    try {
+      await fsPromises.writeFile(settingsFilePath, JSON.stringify({ projects: [{ id: 'project', path: '/repo', label: 'Old', color: '#123456' }], activeProjectId: 'project', lastDirectory: '/repo' }));
+      await runtime.registerSessionProject((projects) => ({ ...projects[0], label: 'Renamed' }));
+      expect(JSON.parse(await fsPromises.readFile(settingsFilePath, 'utf8'))).toEqual({ projects: [{ id: 'project', path: '/repo', label: 'Renamed', color: '#123456' }], activeProjectId: 'project', lastDirectory: '/repo' });
+    } finally { await cleanup(); }
+  });
+
+  it('keeps an existing project when a different path claims its id', async () => {
+    const { runtime, settingsFilePath, cleanup } = await createRuntime();
+    try {
+      const original = { id: 'project', path: '/one', label: 'One' };
+      await fsPromises.writeFile(settingsFilePath, JSON.stringify({ projects: [original] }));
+      await runtime.registerSessionProject(() => ({ id: original.id, path: '/two', label: 'Two' }));
+      expect(JSON.parse(await fsPromises.readFile(settingsFilePath, 'utf8')).projects).toEqual([original]);
+    } finally { await cleanup(); }
+  });
+
+  it('upserts by raw ID when sanitization omits earlier entries', async () => {
+    const { runtime, settingsFilePath, cleanup } = await createRuntime({ sanitizeProjects: (entries) => entries.filter(Boolean) });
+    try {
+      await fsPromises.writeFile(settingsFilePath, JSON.stringify({ projects: [null, { id: 'p', path: '/repo', label: 'Old' }] }));
+      await runtime.registerSessionProject((projects) => ({ ...projects[0], label: 'New' }));
+      expect(JSON.parse(await fsPromises.readFile(settingsFilePath, 'utf8')).projects).toEqual([null, { id: 'p', path: '/repo', label: 'New' }]);
     } finally { await cleanup(); }
   });
 

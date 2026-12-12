@@ -745,6 +745,7 @@ export const dict = {
   'sessions.sidebar.empty.noMatches.title': "Nessuna sessione corrispondente",
   'sessions.sidebar.empty.noMatches.description': "Prova un altro titolo o branch.",
   'sessions.sidebar.activity.chatsTitle': "Chat",
+  'sessions.sidebar.activity.ungroupedTitle': 'Senza gruppo',
   'sessions.sidebar.activity.chatsEmpty': "Nessuna chat.",
   'sessions.sidebar.timeline.noSessionsYet': "Ancora nessuna sessione",
   'chat.chatInput.chooseProject': "Scegli progetto",

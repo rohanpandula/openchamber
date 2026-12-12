@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/object-guards.js';
 import type { createSettingsFileState } from './settings-file-state.js';
 import type { SettingsDocument } from './settings-helpers.js';
 import type { SettingsProject } from './settings-normalization-runtime.js';
@@ -18,8 +19,15 @@ export const createSessionProjectRegistrar = ({ save, settingsFileState, readSet
   }
   const projects = sanitizeProjects(current.projects) || [];
   const project = await resolveProject(projects);
-  if (!projects.some((entry) => entry.id === project.id)) {
-    await writeSettings(JSON.stringify({ ...current, projects: [...(current.projects || []), project] }, null, 2), snapshot.revision ?? 0);
+  const next = [...(current.projects || [])];
+  const index = next.findIndex((entry) => isRecord(entry) && entry.id === project.id);
+  const previous = next[index];
+  if (index < 0) next.push(project);
+  else if (isRecord(previous) && project.label && previous.path === project.path && previous.label !== project.label) {
+    next[index] = { ...previous, label: project.label };
+  }
+  if (JSON.stringify(next) !== JSON.stringify(current.projects || [])) {
+    await writeSettings(JSON.stringify({ ...current, projects: next }, null, 2), snapshot.revision ?? 0);
   }
   return project;
 });

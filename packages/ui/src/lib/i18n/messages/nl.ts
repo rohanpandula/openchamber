@@ -795,6 +795,7 @@ export const dict: LocaleDictionary = {
   'sessions.sidebar.empty.noMatches.title': 'Geen overeenkomende sessies',
   'sessions.sidebar.empty.noMatches.description': 'Probeer een andere titel of branch.',
   'sessions.sidebar.activity.chatsTitle': 'Gesprekken',
+  'sessions.sidebar.activity.ungroupedTitle': 'Niet gegroepeerd',
   'sessions.sidebar.activity.chatsEmpty': 'Nog geen gesprekken.',
   'sessions.sidebar.timeline.noSessionsYet': 'Nog geen sessies',
   'chat.chatInput.chooseProject': 'Kies project',

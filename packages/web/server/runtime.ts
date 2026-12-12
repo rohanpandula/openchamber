@@ -142,6 +142,7 @@ import { createDiskPushTagsStore } from './lib/notifications/push-tags.js';
 import { createApnsRuntime } from './lib/notifications/apns-runtime.js';
 import { createNotificationTemplateRuntime } from './lib/notifications/template-runtime.js';
 import { createPermissionAutoAcceptRuntime, withStoredMode } from './lib/permission-auto-accept/runtime.js';
+import { createDeepSeekIntegration, decorateDeepSeekSession } from './lib/deepseek/routes.js';
 import { createMessageQueueRuntime } from './lib/message-queue/runtime.js';
 import { createAutoReviewRuntime } from './lib/auto-review/runtime.js';
 import { createDispatchResultsRuntime } from './lib/dispatch-results/runtime.js';
@@ -1220,6 +1221,24 @@ const globalMessageStreamHub = createGlobalMessageStreamHub({
   deltaCoalesceWindowMs: resolveDeltaCoalesceWindowMs(),
 });
 
+const writeToUiSseClients = <Payload>(payload: Payload) => {
+  let delivered = 0;
+  for (const client of uiOpenChamberEventClients) {
+    try {
+      if (writeSseEvent(client, payload)) delivered += 1;
+    } catch {
+      uiOpenChamberEventClients.delete(client);
+    }
+  }
+  return delivered;
+};
+const deepSeekIntegration = createDeepSeekIntegration({
+  dataDir: OPENCHAMBER_DATA_DIR, buildOpenCodeUrl, getOpenCodeAuthHeaders,
+  publish: globalMessageStreamHub.injectEvent, filterActive: hiddenSessions.filterActive,
+  registerProject: settingsRuntime.registerSessionProject,
+  updateMetadata: (id, patch) => sessionMetadataStore.setSessionMetadata(id, patch),
+  onProjectsChanged: () => writeToUiSseClients({ type: 'openchamber:settings-changed', properties: {} }),
+});
 const sessionIndexRuntime = createSessionIndexRuntime({ buildOpenCodeUrl, getOpenCodeAuthHeaders, globalEventHub: globalMessageStreamHub, hiddenSessions, readArchiveOverlay: () => openChamberSessionService.archiveStore.getAll({ requireComplete: true }) });
 const routingRuntime = createRoutingRuntime({
   dataDir: OPENCHAMBER_DATA_DIR,
@@ -1273,6 +1292,7 @@ const autoReviewRuntime = createAutoReviewRuntime({
 autoReviewRuntime.start();
 
 const messageQueueRuntime = createMessageQueueRuntime({
+  getSessionDispatch: (id) => deepSeekIntegration.getSessionDispatch(id),
   globalEventHub: globalMessageStreamHub,
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
@@ -1547,6 +1567,8 @@ const mcpOAuthSignIn = createMcpOAuthSignIn({
 });
 
 const serverUtilsRuntime = createServerUtilsRuntime({
+  registerBackendRoutes: (app) => deepSeekIntegration.register(app),
+  decorateSession: decorateDeepSeekSession,
   getArchivedSessions: () => openChamberSessionService.archiveStore.getAll(),
   getUnreadBaseline: () => unreadBaseline.get(),
   getStoredSessionState: async () => ({ metadata: await sessionMetadataStore.listUnmigrated(), modes: await permissionAutoAcceptRuntime.storedModes() }),
@@ -1939,22 +1961,16 @@ const scheduledTasksRuntime = createScheduledTasksRuntime({
   logger: console,
 });
 const emitSessionCreatedEvent = (event: SessionCreatedEvent) => {
-  for (const client of uiOpenChamberEventClients) {
-    try {
-      const properties: SessionCreatedProperties = {
-        sessionId: event.sessionID,
-        directory: event.directory,
-        createdAt: event.createdAt,
-        promptDispatched: event.promptDispatched === true,
-        dispatchedAsCommand: event.dispatchedAsCommand === true,
-      };
-      if (event.projectID) properties.projectId = event.projectID;
-      if (event.title) properties.title = event.title;
-      writeSseEvent(client, { type: 'openchamber:session-created', properties });
-    } catch {
-      uiOpenChamberEventClients.delete(client);
-    }
-  }
+  const properties: SessionCreatedProperties = {
+    sessionId: event.sessionID,
+    directory: event.directory,
+    createdAt: event.createdAt,
+    promptDispatched: event.promptDispatched === true,
+    dispatchedAsCommand: event.dispatchedAsCommand === true,
+  };
+  if (event.projectID) properties.projectId = event.projectID;
+  if (event.title) properties.title = event.title;
+  writeToUiSseClients({ type: 'openchamber:session-created', properties });
 };
 const resolveMemoryProjectId = createMemoryProjectResolver({
   listProjectPaths: async () => {
@@ -1966,15 +1982,9 @@ const resolveMemoryProjectId = createMemoryProjectResolver({
 });
 
 const emitAgentMemoryChangedEvent = (event: MemoryChangedEvent) => {
-  for (const client of uiOpenChamberEventClients) {
-    try {
-      const properties: MemoryChangedEvent = { scope: event.scope };
-      if (event.projectId) properties.projectId = event.projectId;
-      writeSseEvent(client, { type: 'openchamber:agent-memory-changed', properties });
-    } catch {
-      uiOpenChamberEventClients.delete(client);
-    }
-  }
+  const properties: MemoryChangedEvent = { scope: event.scope };
+  if (event.projectId) properties.projectId = event.projectId;
+  writeToUiSseClients({ type: 'openchamber:agent-memory-changed', properties });
 };
 
 const memoryDreaming = createMemoryDreaming({
@@ -2037,17 +2047,6 @@ const browserControlBroker = createBrowserControlBroker({
   emitRequest: browserClientEvents.emitRequest,
 });
 
-const writeToUiSseClients = <Payload>(payload: Payload) => {
-  let delivered = 0;
-  for (const client of uiOpenChamberEventClients) {
-    try {
-      if (writeSseEvent(client, payload)) delivered += 1;
-    } catch {
-      uiOpenChamberEventClients.delete(client);
-    }
-  }
-  return delivered;
-};
 const emitBrowserProviderResetEvent = ({ guestId, guestName }: BrowserProviderReset) => {
   writeToUiSseClients({ type: 'openchamber:browser-provider-reset', properties: { guestId, guestName } });
 };
@@ -2224,6 +2223,7 @@ const finishOpenCodeBootstrap = () => {
 
 const setupProxy: typeof serverUtilsRuntime.setupProxy = (...args) => serverUtilsRuntime.setupProxy(...args);
 const gracefulShutdownRuntime = createGracefulShutdownRuntime({
+  stopDeepSeek: () => deepSeekIntegration.stop(),
   process,
   shutdownTimeoutMs: SHUTDOWN_TIMEOUT,
   getExitOnShutdown: () => exitOnShutdown,

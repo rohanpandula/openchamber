@@ -5,6 +5,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import v8 from 'node:v8';
 import { plainChromeUserAgent } from './browser-panel-security.mjs';
+import { configureDeepSeekDesktop } from './deepseek-desktop.mjs';
 import { enableMainProcessCompileCache } from './compile-cache.mjs';
 import { startIdleHeapTrim } from './idle-heap-trim.mjs';
 import { shouldIgnoreLoopbackConnectionLimit } from './startup-url-selection.mjs';
@@ -23,13 +24,14 @@ import {
   startShellEnvironmentProbe,
 } from './early-startup.mjs';
 
+if (app.isPackaged) configureDeepSeekDesktop({ homeDir: app.getPath('home'), appDataDir: app.getPath('appData') });
 recordEarlyStartupMark('electron.entry');
 v8.setFlagsFromString('--no-sparkplug');
 startIdleHeapTrim();
 widenThreadPool();
 
 const versionBeforeRename = app.getVersion();
-app.setName('OpenChamber');
+app.setName('OpenChamber DSH');
 // external: https://github.com/electron/electron/blob/main/default_app/main.ts Preserve the version before renaming an unpackaged app; Electron default_app uses setVersion for package versions.
 if (app.getVersion() !== versionBeforeRename) {
   app.setVersion(versionBeforeRename);

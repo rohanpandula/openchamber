@@ -794,6 +794,7 @@ export const dict = {
   'sessions.sidebar.empty.noMatches.title': 'No matching sessions',
   'sessions.sidebar.empty.noMatches.description': 'Try a different title or branch.',
   'sessions.sidebar.activity.chatsTitle': 'Chats',
+  'sessions.sidebar.activity.ungroupedTitle': 'Ungrouped',
   'sessions.sidebar.activity.chatsEmpty': 'No chats yet.',
   'sessions.sidebar.timeline.noSessionsYet': 'No sessions yet',
   'chat.chatInput.chooseProject': 'Choose project',

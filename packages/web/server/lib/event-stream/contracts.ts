@@ -7,6 +7,7 @@ export interface JsonObject {
 }
 
 export interface SseEnvelope {
+  injected?: boolean;
   eventId?: string | null | undefined;
   directory?: string | null | undefined;
   spaceId?: string | null;

@@ -795,6 +795,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.empty.noMatches.title': '没有匹配的会话',
   'sessions.sidebar.empty.noMatches.description': '请尝试其他标题或分支。',
   'sessions.sidebar.activity.chatsTitle': '聊天',
+  'sessions.sidebar.activity.ungroupedTitle': '未分组',
   'sessions.sidebar.activity.chatsEmpty': '暂无聊天。',
   'sessions.sidebar.timeline.noSessionsYet': '暂无会话',
   'chat.chatInput.chooseProject': '选择项目',

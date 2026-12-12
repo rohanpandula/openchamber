@@ -627,6 +627,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.empty.noMatches.title': 'Brak pasujących sesji',
   'sessions.sidebar.empty.noMatches.description': 'Spróbuj innego tytułu lub gałęzi.',
   'sessions.sidebar.activity.chatsTitle': 'Czaty',
+  'sessions.sidebar.activity.ungroupedTitle': 'Niepogrupowane',
   'sessions.sidebar.activity.chatsEmpty': 'Nie ma jeszcze czatów.',
   'sessions.sidebar.timeline.noSessionsYet': 'Brak sesji',
   'chat.chatInput.chooseProject': 'Wybierz projekt',

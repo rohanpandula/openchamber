@@ -681,6 +681,7 @@ export const dict = {
   'sessions.sidebar.empty.noMatches.title': 'אין הפעלות תואמות',
   'sessions.sidebar.empty.noMatches.description': 'אפשר לנסות כותרת או ענף אחרים.',
   'sessions.sidebar.activity.chatsTitle': 'צ\'אטים',
+  'sessions.sidebar.activity.ungroupedTitle': 'ללא קבוצה',
   'sessions.sidebar.activity.chatsEmpty': 'אין עדיין צ\'אטים.',
   'sessions.sidebar.timeline.noSessionsYet': 'אין עדיין הפעלות',
   'chat.chatInput.chooseProject': 'בחר פרויקט',

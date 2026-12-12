@@ -249,6 +249,8 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
     if (viewed) await clearDescendantPushNotifications(sessionId);
   };
 
+  const allowLocalNotification = (settings: { notificationMode?: JsonField }) =>
+    settings.notificationMode === 'always' || !getIsWindowFocused?.();
   const fanoutPush = createPushFanout({ pushTags, isAnyInteractiveClientVisible, sendPushToAllUiSessions, sendApnsToAllUiSessions });
 
   const phoneBodyOf = (prefix: PermissionPrefixes[string], text: string) => {
@@ -442,7 +444,6 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
     return parentID;
   };
 
-
   const readFormAsk = (payload: NotificationTriggerEvent) => {
     const form = payload.properties?.form;
     const header = isString(form?.title) ? form.title.trim() : '';
@@ -617,10 +618,6 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
           return;
         }
 
-        if (settings.notificationMode !== 'always' && getIsWindowFocused?.()) {
-          return;
-        }
-
         const now = Date.now();
         const lastAt = lastReadyNotificationAt.get(sessionId) ?? 0;
         if (!isPushOnly(payload) && event === 'completion' && now - lastAt < PUSH_READY_COOLDOWN_MS) {
@@ -679,7 +676,7 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
         }
         if (claim && !isClaimCurrent(readyTag, claim)) return;
 
-        if (settings.nativeNotificationsEnabled && !isPushOnly(payload)) {
+        if (settings.nativeNotificationsEnabled && allowLocalNotification(settings) && !isPushOnly(payload)) {
           const notificationPayload = {
             title,
             body,
@@ -727,10 +724,6 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
         if (!isPushOnly(payload) && now - lastAt < PUSH_READY_COOLDOWN_MS) return;
         if (!isPushOnly(payload)) lastErrorNotificationAt.set(sessionId, now);
 
-        if (settings.notificationMode !== 'always' && getIsWindowFocused?.()) {
-          return;
-        }
-
         const errorTag = `error-${sessionId}`;
         const claim = pushesHere(spaceId, payload) ? await claimPushTag(errorTag, { sessionId, spaceId }) : undefined;
         if ((sessionClearedAt.get(sessionId) ?? 0) >= (payload.properties?.turnEndedAt ?? now)) {
@@ -773,7 +766,7 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
         const replyTarget = await resolveReplyTarget(info, () => readTargetMetadata(sessionId, notificationDirectory, spaceId));
         if (claim && !isClaimCurrent(errorTag, claim)) return;
 
-        if (settings.nativeNotificationsEnabled && !isPushOnly(payload)) {
+        if (settings.nativeNotificationsEnabled && allowLocalNotification(settings) && !isPushOnly(payload)) {
           const notificationPayload = {
             title,
             body,
@@ -830,8 +823,7 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
         }
 
         const settings = await readSettingsFromDisk();
-        if (settings.notifyOnQuestion === false
-          || (settings.notificationMode !== 'always' && getIsWindowFocused?.())) {
+        if (settings.notifyOnQuestion === false) {
           releaseClaim(questionTag, claim);
           return;
         }
@@ -869,7 +861,7 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
 
         if (!isClaimCurrent(questionTag, claim)) return;
 
-        if (settings.nativeNotificationsEnabled) {
+        if (settings.nativeNotificationsEnabled && allowLocalNotification(settings)) {
           const workflowRunId = workflowRunOfQuestion(formSessionId, isString(ask.id) ? ask.id : null);
           const notificationPayload = { kind: 'question', title, body, tag: `question-${sessionId}`, sessionId: formSessionId, directory: notificationDirectory, workflowRunId };
           showInOpenClients({ ...notificationPayload, requireHidden: settings.notificationMode !== 'always' });
@@ -954,8 +946,7 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
 
         const settings = await readSettingsFromDisk();
 
-        if (settings.notifyOnQuestion === false
-          || (settings.notificationMode !== 'always' && getIsWindowFocused?.())) {
+        if (settings.notifyOnQuestion === false) {
           releaseClaim(permissionTag, claim);
           return;
         }
@@ -995,7 +986,7 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
           return;
         }
 
-        if (settings.nativeNotificationsEnabled) {
+        if (settings.nativeNotificationsEnabled && allowLocalNotification(settings)) {
           const notificationPayload = {
             kind: 'permission',
             title,
@@ -1087,7 +1078,7 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
   const notifyAutoReviewEnded = async ({ sessionId, directory, status, error }: Parameters<NonNullable<AutoReviewOptions['onRunEnded']>>[0]) => {
     const settings = await readSettingsFromDisk();
     if (settings.notifyOnCompletion === false) return;
-    if (settings.notificationMode !== 'always' && getIsWindowFocused?.()) return;
+
     const texts = notificationTexts(localeOf(settings.locale));
     const { title, body } = {
       clean: { title: texts.reviewCleanTitle, body: texts.reviewCleanBody },
@@ -1097,7 +1088,7 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
     }[status] ?? {};
     if (!title) return;
     const tag = `review-${sessionId}`;
-    if (settings.nativeNotificationsEnabled) {
+    if (settings.nativeNotificationsEnabled && allowLocalNotification(settings)) {
       const payload = { title, body, tag, kind: 'review', sessionId, directory, requireHidden: settings.notificationMode !== 'always' };
       showInOpenClients(payload);
     }
@@ -1179,7 +1170,6 @@ export const createNotificationTriggerRuntime = (deps: NotificationTriggerDepend
     }, wait);
     batch.timer.unref?.();
   };
-
 
   return {
     notifyShareAnswer,

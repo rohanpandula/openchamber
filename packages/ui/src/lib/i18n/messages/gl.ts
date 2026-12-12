@@ -806,6 +806,7 @@ export const dict: LocaleDictionary = {
   "sessions.sidebar.empty.noMatches.title": "Non hai sesións coincidentes",
   "sessions.sidebar.empty.noMatches.description": "Téntao cun título ou unha rama diferente.",
   "sessions.sidebar.activity.chatsTitle": "Chats",
+  "sessions.sidebar.activity.ungroupedTitle": "Sen agrupar",
   "sessions.sidebar.activity.chatsEmpty": "Aínda non hai chats.",
   "sessions.sidebar.timeline.noSessionsYet": "Aínda sen sesións",
   "chat.chatInput.chooseProject": "Escoller proxecto",

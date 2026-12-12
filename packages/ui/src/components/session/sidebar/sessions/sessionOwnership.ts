@@ -1,5 +1,6 @@
 import type { Project as OpenCodeProject, Session } from '@/lib/opencode/model';
 import { getNormalizedParentDirectory, normalizePath } from '@/lib/pathNormalization';
+import { deepSeekWorkspace } from '@/lib/sessionDeepSeekWorkspace';
 import type { SpaceMark } from '@/lib/spaces/spaces-store';
 import { nodeIdOfLocation } from '@/lib/locations/location';
 import { createMachineProjectResolver, createMachineWorktreeIndex, machineRootsByNode } from '@/lib/locations/machineProjectResolver';
@@ -270,7 +271,9 @@ export const createSessionOwnershipIndex = (
     scopeTarget?: Map<string, Set<string>>,
   ): void => {
     for (const session of input) {
-      const sessionDirectory = resolveSessionDirectory(session);
+      const workspace = !isVSCode ? deepSeekWorkspace(session) : undefined;
+      if (workspace === null) continue;
+      const sessionDirectory = workspace?.path ?? resolveSessionDirectory(session);
       const exactOwner = resolveOwner(sessionDirectory);
       const association = !exactOwner && !isVSCode && !session.time?.archived && !session.parentID
         ? nestedSessionOwners?.get(session.id)

@@ -804,6 +804,7 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.empty.noMatches.title": "No hay sesiones coincidentes",
   "sessions.sidebar.empty.noMatches.description": "Inténtalo con un título o una rama diferente.",
   "sessions.sidebar.activity.chatsTitle": "Chats",
+  'sessions.sidebar.activity.ungroupedTitle': 'Sin agrupar',
   "sessions.sidebar.activity.chatsEmpty": "Aún no hay chats.",
   "sessions.sidebar.timeline.noSessionsYet": "Sin sesiones aún",
   "chat.chatInput.chooseProject": "Elegir proyecto",

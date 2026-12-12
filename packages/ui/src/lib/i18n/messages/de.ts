@@ -743,6 +743,7 @@ export const dict = {
   'sessions.sidebar.empty.noMatches.title': 'Keine passenden Sitzungen',
   'sessions.sidebar.empty.noMatches.description': 'Versuchen Sie einen anderen Titel oder Branch.',
   'sessions.sidebar.activity.chatsTitle': 'Chats',
+  'sessions.sidebar.activity.ungroupedTitle': 'Nicht gruppiert',
   'sessions.sidebar.activity.chatsEmpty': 'Noch keine Chats.',
   'sessions.sidebar.timeline.noSessionsYet': 'Noch keine Sitzungen',
   'chat.chatInput.chooseProject': 'Projekt auswählen',

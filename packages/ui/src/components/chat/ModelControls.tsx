@@ -1,3 +1,4 @@
+import { useBackendContinuation } from './useBackendContinuation';
 import { OPENCODE_TOOLS } from '@/lib/opencode/tools';
 import { useOpenWhenReady } from '@/hooks/useOpenWhenReady';
 import React from 'react';
@@ -1357,12 +1358,18 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         return null;
     }, [cycleAgentShortcut, selection]);
 
-    const handleProviderAndModelChange = (
+    const continueOnSelectedBackend = useBackendContinuation(selection ? controlledSessionId : currentSessionId, selection ? columnDirectory : currentSessionDirectory, Boolean(selection));
+    const handleProviderAndModelChange = async (
         providerId: string,
         modelId: string,
         options?: { applyVariant?: boolean; variant?: string | undefined; agentName?: string | null },
     ) => {
         try {
+            if (await continueOnSelectedBackend(providerId, modelId, options?.applyVariant ? options.variant : resolveModelVariantSelection(providerId, modelId))) {
+                setAgentMenuOpen(false);
+                if (isCompact) closeMobilePanel();
+                return;
+            }
             const effectiveAgentName = options?.agentName ?? resolveLiveAgentName() ?? undefined;
             const result = options?.applyVariant
                 ? applyModelSelectionWithVariant(providerId, modelId, options.variant ?? null, effectiveAgentName)
@@ -1370,11 +1377,8 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                     ? applyModelSelectionWithVariant(providerId, modelId, resolveModelVariantSelection(providerId, modelId) ?? null, effectiveAgentName)
                     : tryApplyModelSelection(providerId, modelId, effectiveAgentName);
             if (result !== 'applied') {
-                if (result === 'provider-missing') {
-                    console.error('[ModelControls] Provider not available for selection:', providerId);
-                } else if (result === 'model-missing') {
-                    console.error('[ModelControls] Model not available for selection:', { providerId, modelId });
-                }
+                if (result === 'provider-missing') console.error('[ModelControls] Provider not available for selection:', providerId);
+                if (result === 'model-missing') console.error('[ModelControls] Model not available for selection:', { providerId, modelId });
                 return;
             }
             if (options?.applyVariant) {
@@ -1389,9 +1393,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                 setLastSelectedModel(providerId, modelId);
             }
             setAgentMenuOpen(false);
-            if (isCompact) {
-                closeMobilePanel();
-            }
+            if (isCompact) closeMobilePanel();
             requestAnimationFrame(focusColumnInput);
         } catch (error) {
             console.error('[ModelControls] Handle model change error:', error);
@@ -1402,18 +1404,10 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         return getSharedModelDisplayName(model, fallbackModelId, { maxLength: 40 });
     };
 
-    const getProviderDisplayName = () => {
-        const provider = providers.find(p => p.id === currentProviderId);
-        return provider?.name || currentProviderId;
-    };
-
-    const getCurrentModelDisplayName = () => {
-        if (!currentModelId) return t('chat.modelControls.selectModel');
-        if (isAutoSelected) return t('chat.modelControls.autoModel');
-        return getModelDisplayName(displayCurrentModel, currentModelId) || t('chat.modelControls.selectModel');
-    };
-
-    const currentModelDisplayName = getCurrentModelDisplayName();
+    const providerDisplayName = providers.find((provider) => provider.id === currentProviderId)?.name || currentProviderId;
+    const currentModelDisplayName = isAutoSelected && currentModelId
+        ? t('chat.modelControls.autoModel')
+        : (currentModelId && getModelDisplayName(displayCurrentModel, currentModelId)) || t('chat.modelControls.selectModel');
     const modelUnavailable = modelMissing || refusedBySpace;
     const modelUnavailableText = modelUnavailable
         ? t(refusedBySpace ? 'spaces.modelPicker.modelRefused' : 'chat.modelControls.modelUnavailable', { model: currentModelDisplayName })
@@ -1481,13 +1475,13 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
             <MobileOverlayPanel
                 open={true}
                 onClose={closeMobileTooltip}
-                title={currentMetadata?.name || getCurrentModelDisplayName()}
+                title={currentMetadata?.name || currentModelDisplayName}
             >
                 <div className="flex flex-col gap-1.5">
                     {}
                     <div className="oc-tile rounded-lg px-3 py-2">
                             <div className="typography-micro text-muted-foreground mb-0.5">{t('chat.modelControls.provider')}</div>
-                        <div className="typography-meta text-foreground font-medium">{getProviderDisplayName()}</div>
+                        <div className="typography-meta text-foreground font-medium">{providerDisplayName}</div>
                     </div>
 
                     {}
@@ -1693,7 +1687,12 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         );
     };
 
-    const handleMobileModelApply = (providerId: string, modelId: string) => {
+    const handleMobileModelApply = async (providerId: string, modelId: string) => {
+        if (await continueOnSelectedBackend(providerId, modelId, resolveModelVariantSelection(providerId, modelId))) {
+            setMobileDetailsEntry(null);
+            closeMobilePanel();
+            return;
+        }
         const result = selection
             ? applyModelSelectionWithVariant(providerId, modelId, resolveModelVariantSelection(providerId, modelId) ?? null)
             : tryApplyModelSelection(providerId, modelId, resolveLiveAgentName() ?? undefined);
@@ -1897,9 +1896,9 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                 <div className="flex min-w-[240px] flex-col gap-3">
                     <div className="flex flex-col gap-0.5">
                         <span className="typography-micro font-semibold text-foreground">
-                            <TooltipLabelWithShortcut label={currentMetadata.name || getCurrentModelDisplayName()} shortcut={modelShortcut} />
+                            <TooltipLabelWithShortcut label={currentMetadata.name || currentModelDisplayName} shortcut={modelShortcut} />
                         </span>
-                        <span className="typography-meta text-muted-foreground">{getProviderDisplayName()}</span>
+                        <span className="typography-meta text-muted-foreground">{providerDisplayName}</span>
                         {hasVariants && !isAutoSelected ? (
                             <span className="typography-meta text-muted-foreground">
                                 <TooltipLabelWithShortcut

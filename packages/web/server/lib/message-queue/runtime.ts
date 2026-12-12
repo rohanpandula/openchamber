@@ -1,7 +1,9 @@
+import { asRecord, asNonEmptyString, asCount, type QueueRecord, extractSessionStatus, extractAssistantMessageUpdate, extractAbortedSessionId, extractDeletedSessionId, extractSessionDirectoryUpdate } from './queue-events.js';
+export type { QueueRecord } from './queue-events.js';
 import fs from 'fs';
 import path from 'path';
 import { z } from 'zod';
-import { isRecord, isString } from '../shared/object-guards.js';
+import { isString } from '../shared/object-guards.js';
 import type { GlobalMessageStreamHub, GlobalStreamEvent } from '../event-stream/global-hub.js';
 import type { createSessionKnowledgeRuntime } from '../session-knowledge/runtime.js';
 import type { createRoutingRuntime } from '../routing/runtime.js';
@@ -92,6 +94,10 @@ export interface MessageQueueOptions {
   dataDir: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
+  getSessionDispatch?: (sessionId: string) => Promise<{
+    isIdle(): Promise<boolean>;
+    send(item: QueuedItem): Promise<void>;
+  } | null>;
   dispatchQuietMs?: number;
   abortHoldMs?: number;
   retryDelayMs?: (failures: number) => number;
@@ -106,16 +112,10 @@ export interface MessageQueueSessionSnapshot {
 }
 
 const textSchema = z.unknown().transform((value) => isString(value) ? value : '');
-const asNonEmptyString = z.unknown().transform((value) => isString(value) && value.trim() ? value.trim() : '').parse;
 const asText = textSchema.parse;
-const recordSchema = z.unknown().transform((value) => isRecord(value) ? value : null);
-const asRecord = recordSchema.parse;
-export type QueueRecord = NonNullable<z.output<typeof recordSchema>>;
 const isList = (value: unknown): value is unknown[] => Array.isArray(value);
 const listSchema = z.unknown().transform((value) => isList(value) ? value : null);
 const asList = listSchema.parse;
-const isFiniteNumber = (value: unknown): value is number => Number.isFinite(value);
-const asCount = z.unknown().transform((value) => isFiniteNumber(value) && value >= 0 ? Math.floor(value) : null).parse;
 export const hasReadableFields = (value: unknown): value is { agent?: unknown; message?: unknown; status?: unknown; statusCode?: unknown } => value !== null && value !== undefined;
 export const isInteger = (value: unknown): value is number => Number.isInteger(value);
 const isScheduledItem = (item: QueuedItem): item is QueuedItem & { scheduledTask: ScheduledTaskProvenance } => Boolean(item.scheduledTask);
@@ -252,52 +252,6 @@ const toPublicItem = (item: QueuedItem) => {
   return Object.assign(publicItem, { attachments: publicItem.attachments, sendConfig: publicItem.sendConfig });
 };
 
-const extractSessionStatus = (payload: QueueRecord) => {
-  if (payload.type !== 'session.status') return null;
-  const properties = asRecord(payload.properties) ?? {};
-  const status = asRecord(properties.status) ?? {};
-  const info = asRecord(properties.info) ?? {};
-  const sessionId = asNonEmptyString(properties.sessionID);
-  const type = asNonEmptyString(status.type) || asNonEmptyString(info.type);
-  if (!sessionId || !type) return null;
-  return { sessionId, type };
-};
-
-const extractAssistantMessageUpdate = (payload: QueueRecord) => {
-  if (payload.type !== 'message.updated') return null;
-  const info = asRecord(asRecord(payload.properties)?.info);
-  if (!info || info.role !== 'assistant') return null;
-  const sessionId = asNonEmptyString(info.sessionID);
-  if (!sessionId) return null;
-  return {
-    sessionId,
-    completed: asCount(asRecord(info.time)?.completed) !== null,
-  };
-};
-
-const extractAbortedSessionId = (payload: QueueRecord) => {
-  if (payload.type !== 'session.idle') return null;
-  const properties = asRecord(payload.properties) ?? {};
-  if (properties.aborted !== true) return null;
-  return asNonEmptyString(properties.sessionID);
-};
-
-const extractDeletedSessionId = (payload: QueueRecord) => {
-  if (payload.type !== 'session.deleted') return null;
-  const properties = asRecord(payload.properties) ?? {};
-  return asNonEmptyString(asRecord(properties.info)?.id) || asNonEmptyString(properties.sessionID) || null;
-};
-
-const extractSessionDirectoryUpdate = (payload: QueueRecord) => {
-  if (payload.type !== 'session.updated') return null;
-  const properties = asRecord(payload.properties) ?? {};
-  const info = asRecord(properties.info) ?? {};
-  const sessionId = asNonEmptyString(info.id) || asNonEmptyString(properties.sessionID);
-  const directory = asNonEmptyString(info.directory);
-  const projectID = asNonEmptyString(info.projectID);
-  return sessionId && directory && projectID ? { sessionId, directory } : null;
-};
-
 export function createMessageQueueRuntime({
   globalEventHub,
   buildOpenCodeUrl,
@@ -315,6 +269,7 @@ export function createMessageQueueRuntime({
   dataDir,
   fetchImpl = fetch,
   now = Date.now,
+  getSessionDispatch,
   dispatchQuietMs = DISPATCH_QUIET_MS,
   abortHoldMs = ABORT_HOLD_MS,
   retryDelayMs,
@@ -667,7 +622,15 @@ export function createMessageQueueRuntime({
       return;
     }
 
-    const idle = await isSessionIdle(sessionId, queue.directory);
+    let dispatch;
+    let idle;
+    try {
+      dispatch = await getSessionDispatch?.(sessionId);
+      idle = dispatch ? await dispatch.isIdle() : await isSessionIdle(sessionId, queue.directory);
+    } catch {
+      armDispatch(sessionId, failures.firstDelayMs());
+      return;
+    }
     if (idle === null) {
       if (!head.scheduledTask) return armDispatch(sessionId, failures.firstDelayMs());
       let cause = 'OpenCode did not report the session state';
@@ -698,7 +661,8 @@ export function createMessageQueueRuntime({
           return dropScheduledItem(sessionId, item, failureMessage(error));
         }
       }
-      await sendItem(sessionId, current.directory, item);
+      if (dispatch) await dispatch.send(item);
+      else await sendItem(sessionId, current.directory, item);
       const after = queues.get(sessionId);
       if (after) setQueueItems(sessionId, after.directory, after.items.filter((entry) => entry.id !== item.id), 'sent');
       enqueueCancels.delivered(sessionId, item);

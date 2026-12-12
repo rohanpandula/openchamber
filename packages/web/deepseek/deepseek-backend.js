@@ -1,0 +1,797 @@
+import { BACKEND_ID, CAPABILITIES, buildSnapshotModels, normalizeModel, flattenModelOptions, applyModel } from './acp-models.js';
+import path from 'node:path';
+import { Identifier } from '@opencode/schema/identifier';
+
+import { createDeepSeekAppServerAdapter, partsToAcpContentBlocks } from './deepseek-appserver.js';
+import { asNonEmptyString, isRecord } from './values.js';
+import { z } from 'zod';
+
+const createId = (crypto) =>
+  `${Date.now().toString(16).padStart(12, '0')}${crypto.randomBytes(4).toString('hex')}`;
+
+const createSortableId = (prefix) => `${prefix}_${Identifier.ascending()}`;
+
+const cloneRecord = (record) => ({
+  info: {
+    ...record.info,
+    time: record.info?.time ? { ...record.info.time } : undefined,
+    model: record.info?.model ? { ...record.info.model } : undefined,
+  },
+  parts: record.parts.map((part) => ({ ...part })),
+});
+
+export const createDeepSeekBackendRuntime = (dependencies = {}) => {
+  const {
+    crypto,
+    fsPromises,
+    sessionsFilePath,
+    publishEvent,
+    env,
+    appServer: injectedAppServer,
+  } = dependencies;
+
+  if (!crypto || !fsPromises || !sessionsFilePath) {
+    throw new Error('createDeepSeekBackendRuntime requires { crypto, fsPromises, sessionsFilePath }');
+  }
+
+  const runtimeEnv = env || process.env;
+  const MODEL_PROVIDER_ID = runtimeEnv.DEEPSEEK_PROVIDER || 'deepseek-official';
+  const SNAPSHOT_MODELS = buildSnapshotModels(runtimeEnv);
+  const PROVIDER_SNAPSHOT = Object.freeze({
+    backendId: BACKEND_ID,
+    label: 'DeepSeek Harness',
+    enabled: true,
+    auth: { status: 'unknown' },
+    capabilities: CAPABILITIES,
+    models: SNAPSHOT_MODELS,
+  });
+
+  let loaded = false;
+  let writeLock = Promise.resolve();
+
+  const sessions = new Map();
+
+  const runControllers = new Map();
+
+  const turnLocks = new Set();
+
+  const busyStatus = new Map();
+  const eventClients = new Set();
+
+  const pendingPermissions = new Map();
+
+  const emitEvent = (directory, payload) => {
+    const normalizedDirectory = asNonEmptyString(directory) || 'global';
+    const eventPayload = {
+      id: createId(crypto),
+      directory: normalizedDirectory,
+      ...payload,
+    };
+    try {
+      publishEvent?.({
+        payload: eventPayload,
+        directory: normalizedDirectory,
+        eventId: eventPayload.id,
+      });
+    } catch {
+
+    }
+    const encoded = `data: ${JSON.stringify(eventPayload)}\n\n`;
+    for (const client of eventClients) {
+      if (client.directory && client.directory !== normalizedDirectory) {
+        continue;
+      }
+      try {
+        client.res.write(encoded);
+      } catch {
+
+      }
+    }
+  };
+
+  const appServer =
+    injectedAppServer ||
+    createDeepSeekAppServerAdapter({
+      crypto,
+      env,
+      onSessionUpdate: ({ sessionId, update }) => handleSessionUpdate(sessionId, update),
+      onPermissionRequest: ({ requestId, sessionId, directory, params }) =>
+        handlePermissionRequest(requestId, sessionId, directory, params),
+    });
+
+  const ensureLoaded = async () => {
+    if (loaded) return;
+    try {
+      const raw = await fsPromises.readFile(sessionsFilePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed?.sessions)) throw new Error('Invalid DeepSeek transcript store');
+      const entries = parsed.sessions;
+      for (const entry of entries) {
+        const normalized = normalizeEntry(entry);
+        if (normalized) sessions.set(normalized.session.id, normalized);
+      }
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+    loaded = true;
+  };
+
+  const persist = async () => {
+    const write = async () => {
+      const payload = { sessions: [...sessions.values()].map(serializeEntry) };
+      await fsPromises.mkdir(path.dirname(sessionsFilePath), { recursive: true });
+      const tmp = `${sessionsFilePath}.${process.pid}.tmp`;
+      await fsPromises.writeFile(tmp, JSON.stringify(payload, null, 2), 'utf8');
+      await fsPromises.rename(tmp, sessionsFilePath);
+    };
+    writeLock = writeLock.then(write, write);
+    return writeLock;
+  };
+
+  const normalizeEntry = (entry) => {
+    if (!isRecord(entry)) return null;
+    const session = isRecord(entry.session) ? entry.session : null;
+    if (!session || !asNonEmptyString(session.id)) return null;
+    return {
+      session: {
+        ...session,
+        directory: asNonEmptyString(session.directory),
+        time: {
+          created: Number.isFinite(session.time?.created) ? session.time.created : Date.now(),
+          updated: Number.isFinite(session.time?.updated) ? session.time.updated : Date.now(),
+        },
+      },
+      records: Array.isArray(entry.records) ? entry.records.map(cloneRecord) : [],
+      acpSessionId: asNonEmptyString(entry.acpSessionId) ? entry.acpSessionId : null,
+      bindings: entry.bindings ?? null,
+    };
+  };
+
+  const serializeEntry = (entry) => ({
+    session: entry.session,
+    records: entry.records,
+    acpSessionId: entry.acpSessionId,
+    bindings: entry.bindings,
+  });
+
+  const getEntry = async (sessionId) => {
+    await ensureLoaded();
+    return sessions.get(sessionId) ?? null;
+  };
+
+  const persistEntry = async (entry) => {
+    sessions.set(entry.session.id, entry);
+    await persist();
+  };
+
+  const buildSession = async (input = {}) => {
+    const directory = asNonEmptyString(input.directory);
+    const now = Date.now();
+    const session = {
+      id: input.id || createSortableId('ses_dsh'),
+      slug: null,
+      projectID: input.projectID ?? null,
+      directory,
+      parentID: asNonEmptyString(input.parentID) ? input.parentID : null,
+      title: asNonEmptyString(input.title) && input.title.trim() ? input.title.trim() : 'New session',
+      version: '0.1.0',
+      time: { created: now, updated: now },
+      share: null,
+      backendId: BACKEND_ID,
+    };
+
+    const entry = { session, records: [], acpSessionId: null, bindings: null };
+
+    if (directory) {
+      try {
+        const created = await appServer.newSession({ directory });
+        if (created?.sessionId) {
+          entry.acpSessionId = created.sessionId;
+          entry.bindings = { directory };
+
+        }
+      } catch (err) {
+        console.warn(`[deepseek-backend] session/new failed, will retry on prompt: ${err?.message}`);
+      }
+    }
+    return entry;
+  };
+
+  const buildMessageRecord = ({ sessionId, role, parts = [], parentMessageId = null, model = null }) => ({
+    info: {
+      id: createSortableId('msg'),
+      sessionID: sessionId,
+      role,
+      time: { created: Date.now() },
+      parentID: parentMessageId,
+      model,
+      agent: BACKEND_ID,
+    },
+    parts,
+  });
+
+  const buildTextPart = (text) => ({ id: createSortableId('prt'), type: 'text', text });
+  const buildReasoningPart = (text) => ({ id: createSortableId('prt'), type: 'reasoning', text });
+
+  const emitSessionUpdate = (type, session) => {
+    emitEvent(session.directory, {
+      type,
+      properties: { info: session, sessionID: session.id, directory: session.directory },
+    });
+  };
+
+  const emitRecordEvents = (directory, record) => {
+    emitEvent(directory, { type: 'message.updated', properties: { info: record.info, parts: record.parts } });
+    const sessionID = record.info.sessionID;
+    const messageID = record.info.id;
+
+    for (const part of record.parts) {
+      emitEvent(directory, {
+        type: 'message.part.updated',
+        properties: { part: { ...part, sessionID, messageID } },
+      });
+    }
+  };
+
+  const setBusyStatus = (sessionId, directory, status) => {
+    busyStatus.set(sessionId, { ...status, at: Date.now() });
+    emitEvent(directory, {
+      type: 'session.status',
+      properties: { sessionID: sessionId, status },
+    });
+    if (status.type === 'idle') {
+      emitEvent(directory, { type: 'session.idle', properties: { sessionID: sessionId } });
+    }
+  };
+
+  const activeTurns = new Map();
+
+  const handleSessionUpdate = (acpSessionId, update) => {
+    const turn = activeTurns.get(acpSessionId);
+    if (!turn || !isRecord(update)) return;
+    const { entry, assistantRecord } = turn;
+    const directory = entry.session.directory;
+
+    const emitPart = (part) => {
+      const idx = assistantRecord.parts.findIndex((p) => p.id === part.id);
+      if (idx >= 0) assistantRecord.parts[idx] = part;
+      else assistantRecord.parts.push(part);
+      emitEvent(directory, { type: 'message.part.updated', properties: { part: { ...part, sessionID: entry.session.id, messageID: assistantRecord.info.id } } });
+    };
+
+    switch (update.sessionUpdate) {
+      case 'agent_message_chunk': {
+        const text = update.content?.type === 'text' ? update.content.text : '';
+        if (!text) return;
+        let part = turn.textPart;
+        if (!part) {
+          part = { ...buildTextPart(''), ...{ text: '' } };
+          turn.textPart = part;
+        }
+        part.text += text;
+        emitPart(part);
+        return;
+      }
+      case 'agent_thought_chunk': {
+        const text = update.content?.type === 'text' ? update.content.text : '';
+        if (!text) return;
+        let part = turn.reasoningPart;
+        if (!part) {
+          part = { ...buildReasoningPart(''), ...{ text: '' } };
+          turn.reasoningPart = part;
+        }
+        part.text += text;
+        emitPart(part);
+        return;
+      }
+      case 'tool_call': {
+        const id = update.toolCallId || createSortableId('tool');
+        const part = {
+          id: `tool_${id}`,
+          type: 'tool',
+          tool: update.kind || 'other',
+          callID: id,
+          state: {
+            status: mapToolStatus(update.status),
+            title: update.title,
+            input: update.rawInput,
+            metadata: update.kind ? { kind: update.kind } : undefined,
+          },
+        };
+        turn.toolParts.set(id, part);
+        emitPart(part);
+        return;
+      }
+      case 'tool_call_update': {
+        const id = update.toolCallId;
+        const part = turn.toolParts.get(id);
+        if (!part) return;
+        part.state = {
+          ...part.state,
+          status: mapToolStatus(update.status),
+          output: update.rawOutput,
+
+        };
+        if (update.title) part.state.title = update.title;
+        emitPart(part);
+        return;
+      }
+      case 'usage_update': {
+        turn.usage = { size: update.size, used: update.used };
+        return;
+      }
+      case 'available_commands_update': {
+        entry.commands = Array.isArray(update.availableCommands) ? update.availableCommands : [];
+        return;
+      }
+      case 'current_mode_update': {
+        entry.currentMode = update.currentModeId ?? null;
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
+  const mapToolStatus = (status) => {
+    switch (status) {
+      case 'completed':
+        return 'completed';
+      case 'failed':
+        return 'error';
+      case 'in_progress':
+      case 'pending':
+        return 'running';
+      default:
+        return status ?? 'running';
+    }
+  };
+
+  const handlePermissionRequest = (requestId, acpSessionId, directory, params) => {
+    const turn = activeTurns.get(acpSessionId);
+    const sessionId = turn?.entry?.session?.id ?? null;
+    const options = Array.isArray(params?.options) ? params.options : [];
+    pendingPermissions.set(requestId, {
+      sessionId,
+      acpSessionId,
+      directory,
+      options,
+      toolCall: params?.toolCall,
+    });
+    emitEvent(directory, {
+      type: 'permission.asked',
+      properties: {
+        id: requestId,
+        sessionID: sessionId,
+
+        permission: params?.toolCall?.kind ?? 'tool',
+        patterns: params?.toolCall?.title ? [params.toolCall.title] : [],
+        metadata: {
+          toolCall: params?.toolCall,
+          options: options.map((o) => ({ id: o.optionId, label: o.name, kind: o.kind })),
+        },
+        always: [],
+
+      },
+    });
+  };
+
+  const ensureAcpSession = async (entry) => {
+    const directory = entry.session.directory;
+    if (!directory) {
+      throw new Error('Session has no directory; cannot start ACP session');
+    }
+    if (entry.acpSessionId) {
+      if (appServer.hasSession?.({ directory, sessionId: entry.acpSessionId })) {
+        return entry.acpSessionId;
+      }
+
+      try {
+        const resumed = await appServer.resumeSession({ directory, sessionId: entry.acpSessionId });
+        if (resumed?.sessionId) return resumed.sessionId;
+      } catch {
+
+      }
+    }
+    const created = await appServer.newSession({ directory });
+    entry.acpSessionId = created.sessionId;
+    await persistEntry(entry);
+    return entry.acpSessionId;
+  };
+
+  const executeTurn = async ({ entry, userRecord, input, contentBlocks }) => {
+    const sessionId = entry.session.id;
+    const directory = entry.session.directory;
+    const model = normalizeModel(input.model);
+
+    if (runControllers.has(sessionId)) {
+      throw new Error('Session already has a running turn');
+    }
+    const controller = new AbortController();
+    runControllers.set(sessionId, controller);
+
+    let acpSessionId = null;
+    let turn = null;
+    try {
+
+      entry.records.push(userRecord);
+      entry.session = {
+        ...entry.session,
+        time: { ...entry.session.time, updated: Date.now() },
+      };
+      if (userRecord.parts.some((p) => p.type === 'text') && entry.session.title === 'New session') {
+        const firstText = userRecord.parts.find((p) => p.type === 'text')?.text ?? '';
+        if (firstText.trim()) entry.session.title = firstText.trim().slice(0, 80);
+      }
+      await persistEntry(entry);
+      emitRecordEvents(directory, userRecord);
+      emitSessionUpdate('session.updated', entry.session);
+
+      const assistantRecord = buildMessageRecord({
+        sessionId,
+        role: 'assistant',
+        parentMessageId: userRecord.info.id,
+        model,
+      });
+      entry.records.push(assistantRecord);
+      emitRecordEvents(directory, assistantRecord);
+
+      setBusyStatus(sessionId, directory, { type: 'busy' });
+      turn = {
+        entry,
+        assistantRecord,
+        textPart: null,
+        reasoningPart: null,
+        toolParts: new Map(),
+        usage: null,
+      };
+
+      acpSessionId = await ensureAcpSession(entry);
+      activeTurns.set(acpSessionId, turn);
+
+      if (model) {
+
+        await applyModel(appServer, MODEL_PROVIDER_ID, entry, acpSessionId, input.model ?? model).catch(() => {});
+      }
+      const result = await appServer.prompt({
+        directory,
+        sessionId: acpSessionId,
+        contentBlocks,
+        signal: controller.signal,
+      });
+      finalizeAssistant(entry, assistantRecord, {
+        completed: true,
+        stopReason: result?.stopReason,
+      });
+      await persistEntry(entry);
+      return { ok: true, record: assistantRecord };
+    } catch (error) {
+      if (turn) {
+        finalizeAssistant(entry, turn.assistantRecord, { completed: false, error });
+        await persistEntry(entry).catch(() => {});
+      }
+      emitSessionError(directory, sessionId, error);
+      throw error;
+    } finally {
+
+      if (acpSessionId && activeTurns.get(acpSessionId) === turn) activeTurns.delete(acpSessionId);
+      if (runControllers.get(sessionId) === controller) {
+        runControllers.delete(sessionId);
+
+        for (const [requestId, pending] of pendingPermissions) {
+          if (acpSessionId && pending.acpSessionId === acpSessionId) pendingPermissions.delete(requestId);
+        }
+        setBusyStatus(sessionId, directory, { type: 'idle' });
+      }
+    }
+  };
+
+  const finalizeAssistant = (entry, record, { completed, stopReason, error }) => {
+
+    record.info.time = {
+      created: record.info.time.created,
+      completed: Date.now(),
+
+    };
+    if (stopReason) record.info.time.stopReason = stopReason;
+    if (error) record.info.error = { message: error?.message ?? 'turn failed' };
+    if (completed) {
+      entry.session = { ...entry.session, time: { ...entry.session.time, updated: Date.now() } };
+    }
+    emitRecordEvents(entry.session.directory, record);
+    return record;
+  };
+
+  const emitSessionError = (directory, sessionId, error) => {
+    emitEvent(directory, {
+      type: 'session.error',
+      properties: {
+        sessionID: sessionId,
+        error: { message: error instanceof Error ? error.message : 'deepseek run failed' },
+      },
+    });
+  };
+
+  const listSessions = async (input = {}) => {
+    await ensureLoaded();
+    const directory = asNonEmptyString(input.directory);
+    const list = [...sessions.values()]
+      .filter((entry) => !entry.session.parentID)
+      .filter((entry) => !directory || entry.session.directory === directory)
+      .map((entry) => entry.session)
+      .sort((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0));
+    return list;
+  };
+
+  const getSession = async (input = {}) => {
+    await ensureLoaded();
+
+    const entry = await getEntry(input.sessionID);
+    return entry?.session ?? null;
+  };
+
+  const getMessages = async (input = {}) => {
+    await ensureLoaded();
+    const entry = await getEntry(input.sessionID);
+    if (!entry) return [];
+    return entry.records.map(cloneRecord);
+  };
+
+  const createSession = async (input = {}) => {
+    await ensureLoaded();
+    const entry = await buildSession(input);
+    await persistEntry(entry);
+    emitSessionUpdate('session.created', entry.session);
+    return entry.session;
+  };
+
+  const deleteSession = async (input = {}) => {
+    await ensureLoaded();
+    const sessionId = input.sessionID;
+    const entry = await getEntry(sessionId);
+    if (!entry) return false;
+    sessions.delete(sessionId);
+
+    if (entry.acpSessionId && entry.session.directory) {
+      await appServer
+        .closeSession({ directory: entry.session.directory, sessionId: entry.acpSessionId })
+        .catch(() => {});
+    }
+    await persist();
+    emitSessionUpdate('session.deleted', entry.session);
+    return true;
+  };
+
+  const updateSession = async (input = {}) => {
+    await ensureLoaded();
+    const sessionId = input.sessionID;
+    const entry = await getEntry(sessionId);
+    if (!entry) throw new Error('Session not found');
+    if (asNonEmptyString(input.title) && input.title.trim()) {
+      entry.session = { ...entry.session, title: input.title.trim(), time: { ...entry.session.time, updated: Date.now() } };
+    }
+    await persistEntry(entry);
+    emitSessionUpdate('session.updated', entry.session);
+    return entry.session;
+  };
+
+  const buildContentBlocks = (parts) => partsToAcpContentBlocks(parts);
+
+  const startTurn = (input, awaitCompletion) => {
+    const sessionId = asNonEmptyString(input.sessionID) ? input.sessionID : '';
+    if (!sessionId) {
+      return Promise.reject(new Error('Session ID is required'));
+    }
+
+    if (turnLocks.has(sessionId)) {
+      const err = new Error('Session already has a running turn');
+      err.code = 'SESSION_BUSY';
+      return Promise.reject(err);
+    }
+    turnLocks.add(sessionId);
+
+    const run = (async () => {
+      try {
+        await ensureLoaded();
+        const entry = await getEntry(sessionId);
+        if (!entry) throw new Error('Session not found');
+
+        const contentBlocks = buildContentBlocks(input.parts ?? []);
+        if (contentBlocks.length === 0) {
+          const lastText = (input.parts ?? []).find((p) => p?.type === 'text')?.text;
+          if (lastText && lastText.trim()) contentBlocks.push({ type: 'text', text: lastText });
+        }
+
+        const model = normalizeModel(input.model);
+        const userRecord = buildMessageRecord({
+          sessionId,
+          role: 'user',
+          model,
+          parts: (input.parts ?? []).map((part) => {
+            if (part?.type === 'file') {
+              return {
+                id: createSortableId('prt'),
+                type: 'file',
+                mime: part.mime ?? 'application/octet-stream',
+                filename: part.filename ?? 'attachment',
+                url: part.url,
+              };
+            }
+            return {
+              id: createSortableId('prt'),
+              type: part?.type ?? 'text',
+              text: z.string().optional().parse(part?.text),
+            };
+          }),
+        });
+        if (asNonEmptyString(input.messageID) && input.messageID.trim()) {
+          userRecord.info.id = input.messageID.trim();
+        }
+
+        return await executeTurn({ entry, userRecord, input, contentBlocks });
+      } finally {
+        turnLocks.delete(sessionId);
+      }
+    })();
+
+    if (awaitCompletion) return run;
+    run.catch(() => {});
+    return Promise.resolve({ ok: true });
+  };
+
+  const prompt = async (input = {}) => {
+    await startTurn(input, true);
+    return { ok: true };
+  };
+
+  const promptAsync = (input = {}) => startTurn(input, false);
+
+  const abortSession = async (input = {}) => {
+    const sessionId = asNonEmptyString(input.sessionID) ? input.sessionID : '';
+    const controller = runControllers.get(sessionId);
+    const entry = await getEntry(sessionId);
+    if (controller) {
+
+      controller.abort();
+      if (entry?.acpSessionId && entry.session.directory) {
+        await appServer.cancel({ directory: entry.session.directory, sessionId: entry.acpSessionId }).catch(() => {});
+      }
+      return { ok: true };
+    }
+    setBusyStatus(sessionId, entry?.session.directory, { type: 'idle' });
+    return { ok: true };
+  };
+
+  const listPendingPermissions = (sessionId) =>
+    [...pendingPermissions.entries()]
+      .filter(([, v]) => !sessionId || v.sessionId === sessionId)
+      .map(([id, v]) => ({ id, sessionID: v.sessionId, permission: v.toolCall?.kind || 'tool', patterns: v.toolCall?.title ? [v.toolCall.title] : [], metadata: { options: v.options } }));
+
+  const replyToPermission = async (input = {}, replyArg, _context = {}) => {
+    const positional = z.union([z.string(), z.number()]).safeParse(input).success;
+    const requestId = positional ? input : input.requestId ?? input.permissionId;
+    const reply = positional ? replyArg : input.reply ?? input.response;
+    const pending = pendingPermissions.get(requestId);
+    if (!pending) return { ok: false };
+    const optionId = pickPermissionOption(pending.options, reply);
+    const delivered = appServer.resolvePermission(requestId, optionId);
+    if (delivered) pendingPermissions.delete(requestId);
+    emitEvent(pending.directory, {
+      type: 'permission.replied',
+      properties: { sessionID: pending.sessionId, requestID: requestId, reply, optionId },
+    });
+    return { ok: delivered };
+  };
+
+  const pickPermissionOption = (options = [], reply) => {
+    if (!reply || reply === 'reject' || reply === 'deny') return null;
+
+    const direct = options.find((o) => o.optionId === reply);
+    if (direct) return direct.optionId;
+
+    const byKind = options.find((o) => o.kind === reply || o.kind === `allow_${reply}`);
+    if (byKind) return byKind.optionId;
+
+    const allow = options.find((o) => String(o.kind ?? '').startsWith('allow'));
+    return allow ? allow.optionId : options[0]?.optionId ?? null;
+  };
+
+  const hasPermissionRequest = (requestId) => pendingPermissions.has(requestId);
+
+  const getControlSurface = async (input = {}) => {
+    await ensureLoaded();
+    const entry = await getEntry(input.sessionID);
+    const directory = entry?.session.directory ?? asNonEmptyString(input.directory);
+
+    let modelOptions = [];
+    let defaultOptionId = null;
+    if (entry?.acpSessionId && directory) {
+      const state = appServer.getSessionConfig?.({ directory, sessionId: entry.acpSessionId });
+      const modelConfig = state?.configOptions?.find((c) => c.id === 'model');
+      if (modelConfig?.options) {
+        modelOptions = flattenModelOptions(modelConfig.options);
+        defaultOptionId = modelConfig.currentValue ?? null;
+      }
+    }
+
+    if (modelOptions.length === 0) {
+      modelOptions = SNAPSHOT_MODELS.map((m) => ({
+        id: m.id,
+        label: m.label,
+        description: m.description,
+      }));
+      defaultOptionId = (SNAPSHOT_MODELS.find((m) => m.default) ?? SNAPSHOT_MODELS[0])?.id ?? null;
+    }
+
+    return {
+      backendId: BACKEND_ID,
+      providerSnapshot: PROVIDER_SNAPSHOT,
+      modelSelector: {
+        label: 'Model',
+        source: 'backend',
+        providerId: MODEL_PROVIDER_ID,
+        options: modelOptions,
+        defaultOptionId,
+      },
+      capabilities: CAPABILITIES,
+    };
+  };
+
+  const getStatusSnapshot = async () => ({
+    backendId: BACKEND_ID,
+    busySessions: [...busyStatus.entries()]
+      .filter(([, v]) => v.type === 'busy')
+      .map(([id]) => id),
+  });
+
+  const addEventClient = (res, directory) => {
+    const client = { res, directory: asNonEmptyString(directory) };
+    eventClients.add(client);
+    res.on('close', () => eventClients.delete(client));
+    return () => eventClients.delete(client);
+  };
+
+  return {
+    backendId: BACKEND_ID,
+    capabilities: CAPABILITIES,
+    providerSnapshot: PROVIDER_SNAPSHOT,
+    isAvailable: () => appServer.isAvailable(),
+    resolveBinary: () => appServer.resolveBinary(),
+
+    listSessions,
+    async sessionBindings() {
+      await ensureLoaded();
+      return new Map([...sessions.values()].filter((entry) => entry.acpSessionId).map((entry) => [entry.acpSessionId, entry.session.id]));
+    },
+    getSession,
+    getMessages,
+    createSession,
+    deleteSession,
+    updateSession,
+    prompt,
+    promptAsync,
+    abortSession,
+    getControlSurface,
+    getStatusSnapshot,
+    addEventClient,
+    listPendingPermissions,
+    hasPermissionRequest,
+    replyToPermission,
+
+    shutdownAll: () => appServer.shutdown(),
+
+    forkSession: async (input = {}) => {
+
+      const entry = await getEntry(input.sessionID);
+      if (!entry) throw new Error('Session not found');
+      return createSession({ directory: entry.session.directory, title: `${entry.session.title} (fork)` });
+    },
+    shareSession: async () => ({ ok: false, reason: 'acp-has-no-share' }),
+    unshareSession: async () => ({ ok: false, reason: 'acp-has-no-share' }),
+
+    _emitEvent: emitEvent,
+    _appServer: appServer,
+  };
+};

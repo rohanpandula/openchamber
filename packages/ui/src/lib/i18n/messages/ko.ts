@@ -795,6 +795,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.empty.noMatches.title': '일치하는 세션 없음',
   'sessions.sidebar.empty.noMatches.description': '다른 제목이나 브랜치로 검색해 보세요.',
   'sessions.sidebar.activity.chatsTitle': '채팅',
+  'sessions.sidebar.activity.ungroupedTitle': '그룹 없음',
   'sessions.sidebar.activity.chatsEmpty': '아직 채팅이 없습니다.',
   'sessions.sidebar.timeline.noSessionsYet': '아직 세션 없음',
   'chat.chatInput.chooseProject': '프로젝트 선택',

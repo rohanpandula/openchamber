@@ -258,7 +258,7 @@ export function createGlobalMessageStreamHub({
     },
     injectEvent({ payload, directory, spaceId = null, nodeId = null }: { payload: JsonValue; directory: string; spaceId?: string | null; nodeId?: string | null }) {
       if (isStaleTurnBoundary(payload)) return;
-      coalescer.push({ envelope: { directory, spaceId, nodeId }, payload });
+      coalescer.push({ envelope: { directory, spaceId, nodeId, injected: true }, payload });
     },
     subscribeStatus(subscriber: Subscriber<GlobalStreamStatus>) {
       statusSubscribers.add(subscriber);

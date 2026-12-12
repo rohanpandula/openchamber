@@ -632,6 +632,7 @@ export const dict: LocaleDictionary = {
   'sessions.sidebar.empty.noMatches.title': 'Aucune session correspondante',
   'sessions.sidebar.empty.noMatches.description': 'Essayez un autre titre ou une autre branche.',
   'sessions.sidebar.activity.chatsTitle': 'Discussions',
+  'sessions.sidebar.activity.ungroupedTitle': 'Non groupées',
   'sessions.sidebar.activity.chatsEmpty': 'Aucune discussion pour le moment.',
   'sessions.sidebar.timeline.noSessionsYet': 'Pas encore de session',
   'chat.chatInput.chooseProject': 'Choisir un projet',

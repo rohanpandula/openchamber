@@ -16,6 +16,7 @@ import { isWindowedChildSession } from '@/lib/windowedChildSession';
 import { resolveGlobalSessionDirectory } from '@/stores/useGlobalSessionsStore';
 import { normalizePath } from '../utils';
 import { isChatDirectoryPath } from '@/lib/chatDirectories';
+import { deepSeekWorkspace, orderDeepSeekWorkspaceSessions } from '@/lib/sessionDeepSeekWorkspace';
 import { isVSCodeWithoutWorkspace } from '@/lib/vscodeBootstrap';
 import { upstreamKeyOf } from '@/lib/locations/location';
 import { useCheckedFolders, useFolderPresenceStore } from '@/lib/locations/folderPresence';
@@ -49,6 +50,13 @@ const nestingParentResolver = (sessionById: ReadonlyMap<string, Session>) => (
   (session: Session): string | null => resolveSessionNestingParentId(session, (id) => sessionById.get(id))
 );
 
+export const isUngroupedHarnessChat = (session: Session) => deepSeekWorkspace(session) === null;
+
+export function isSidebarChat(session: Session): boolean {
+  const workspace = deepSeekWorkspace(session);
+  return workspace === null || (workspace === undefined && isChatDirectoryPath(session.directory));
+}
+
 export const partitionSidebarSessions = (
   sessions: readonly Session[],
   isVSCode: boolean,
@@ -57,8 +65,8 @@ export const partitionSidebarSessions = (
   const chatSessions: Session[] = [];
   const excludeChats = isVSCode && !isVSCodeWithoutWorkspace();
   for (const session of sessions) {
-    if (isBtwSession(session) || isSessionlessWorkflowAgent(session)) continue;
-    if (isChatDirectoryPath(session.directory)) {
+    if (isBtwSession(session) || isSessionlessWorkflowAgent(session) || session.metadata?.openchamberDeepSeekBlank === true) continue;
+    if (isSidebarChat(session)) {
       if (excludeChats) continue;
       chatSessions.push(session);
       continue;
@@ -74,7 +82,7 @@ const isKnownActiveSessionDirectory = (
   knownDirectories: Set<string>,
   isVSCode: boolean,
 ): boolean => {
-  const normalized = normalizePath(resolveGlobalSessionDirectory(session));
+  const normalized = normalizePath(deepSeekWorkspace(session)?.path ?? resolveGlobalSessionDirectory(session));
   const directory = isVSCode ? normalized?.toLowerCase() : normalized;
   if (!directory) return false;
   if (!isVSCode && upstreamKeyOf(directory) !== 'host') return true;
@@ -88,7 +96,7 @@ const hasExactActiveAssociation = (
 ): boolean => {
   if (session.time?.archived || session.parentID) return false;
   const association = nestedSessionOwners?.get(session.id);
-  return Boolean(association && normalizePath(resolveGlobalSessionDirectory(session)) === normalizePath(association.directory));
+  return Boolean(association && normalizePath(deepSeekWorkspace(session)?.path ?? resolveGlobalSessionDirectory(session)) === normalizePath(association.directory));
 };
 
 const keepKnownSessionsWithDescendants = (
@@ -263,12 +271,12 @@ const orderSidebarSessionStructure = (
   pinnedSessionIds: Set<string>,
   sessionOrderRanks: ReadonlyMap<string, number>,
 ) => {
-  const orderedSessions = orderSessionsByLifecycleScopes(
+  const orderedSessions = orderDeepSeekWorkspaceSessions(orderSessionsByLifecycleScopes(
     structure.sessions,
     pinnedSessionIds,
     sessionOrderRanks,
     structure.hierarchy,
-  );
+  ), pinnedSessionIds);
   const childrenMap = new Map<string, Session[]>();
   const nestingParentOf = nestingParentResolver(structure.sessionById);
   for (const session of orderedSessions) {
@@ -356,8 +364,8 @@ const useKnownOrGoneDirectories = (knownDirectories: Set<string>, active: readon
     const known = new Set(knownDirectories);
     const unknown = new Set<string>();
     for (const session of [...active, ...archived]) {
-      if (session.parentID || isChatDirectoryPath(session.directory)) continue;
-      const directory = normalizePath(resolveGlobalSessionDirectory(session));
+      if (session.parentID || isSidebarChat(session)) continue;
+      const directory = normalizePath(deepSeekWorkspace(session)?.path ?? resolveGlobalSessionDirectory(session));
       if (!directory) continue;
       const upstream = upstreamKeyOf(directory);
       if (upstream === 'host' ? !isKnownActiveSessionDirectory(session, known, false) : upstream.startsWith('node:') && !underAny(directory, machineRoots)) unknown.add(directory);
@@ -392,7 +400,7 @@ export const useSessionProjectCollection = ({
   const archivedSessions = React.useMemo(() => {
     const known = new Set([...knownDirectories].map((directory) => isVSCode ? directory.toLowerCase() : directory));
     return rawArchivedSessions.filter((session) => (
-      isChatDirectoryPath(session.directory) ? !isVSCode : isKnownActiveSessionDirectory(session, known, isVSCode)
+      isSidebarChat(session) ? !isVSCode : isKnownActiveSessionDirectory(session, known, isVSCode)
     ));
   }, [isVSCode, knownDirectories, rawArchivedSessions]);
   const hasAuthoritativeGlobalSessions = useGlobalSessionsStore((state) => state.status === 'ready');

@@ -1,3 +1,5 @@
+import type { SanitizedSessionListItem, SessionRevertMarker } from './session-list-types.js';
+export type { SanitizedSessionListItem, SessionRevertMarker } from './session-list-types.js';
 import { createUpstreamReadSignal } from './upstream-read-signal.js';
 export { createUpstreamReadSignal, type UpstreamReadOptions } from './upstream-read-signal.js';
 import http from 'node:http';
@@ -64,6 +66,8 @@ export interface OpenCodeProxyDependencies {
   hiddenSessions?: ReturnType<typeof createHiddenSessionRegistry> | null;
   openCodeTrust?: OpenCodeTrust | null;
   mcpOAuthSignIn?: ReturnType<typeof createMcpOAuthSignIn> | null;
+  registerBackendRoutes?: (app: Application) => void;
+  decorateSession?: (<Session>(session: Session) => Session) | undefined;
   registerAccountActivation?: ((app: Application) => void) | null;
 }
 
@@ -72,29 +76,6 @@ interface ErrorFields {
   code?: unknown;
   message?: unknown;
   cause?: unknown;
-}
-
-export interface SessionRevertMarker {
-  messageID?: string;
-  partID?: string;
-}
-
-export interface SanitizedSessionListItem {
-  id?: unknown;
-  parentID?: unknown;
-  projectID?: unknown;
-  location?: unknown;
-  subpath?: unknown;
-  title?: unknown;
-  agent?: unknown;
-  model?: unknown;
-  cost?: unknown;
-  tokens?: unknown;
-  outcome?: unknown;
-  time?: unknown;
-  metadata?: unknown;
-  fork?: unknown;
-  revert?: SessionRevertMarker;
 }
 
 const hasErrorFields = (value: unknown): value is ErrorFields => value != null;
@@ -386,6 +367,8 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     hiddenSessions = null,
     openCodeTrust = null,
     mcpOAuthSignIn = null,
+    registerBackendRoutes,
+    decorateSession,
     registerAccountActivation = null,
   } = deps;
 
@@ -417,7 +400,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     if (archived) result = applyOwnedArchiveState(result, archived);
     if (stored) result = withStoredSessionState(result, stored);
     if (unreadSince !== null) result = withUnreadBaseline(result, unreadSince);
-    return result;
+    return decorateSession ? decorateSession(result) : result;
   };
 
   const readOwnedState = async () => {
@@ -435,7 +418,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     const records = sessionListRecords(payload);
     if (!records) return payload;
     const owned = await readOwnedState();
-    if (!hasOwnedState(owned)) return payload;
+    if (!decorateSession && !hasOwnedState(owned)) return payload;
     const overlaid = records.map((session) => overlaySession(session, owned));
     return Array.isArray(payload) ? overlaid : { ...payload, data: overlaid };
   };
@@ -734,7 +717,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
       };
       if (spaceEventHub && isGlobalStream && !isOwnOriginRequest(req)) {
         unsubscribeSpaceEvents = spaceEventHub.subscribeEvent((event) => {
-          if (event.spaceId === null && event.nodeId === null) return;
+          if (event.spaceId === null && event.nodeId === null && !event.envelope?.injected) return;
           pendingSpaceBlocks.push(`data: ${JSON.stringify(event.payload)}\n\n`);
           void flushSpaceBlocks();
         }, { remotes: true });
@@ -993,6 +976,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     });
   }
 
+  registerBackendRoutes?.(app);
   app.get('/api/session', (req, res, next) => {
     return forwardSanitizedSessionListRequest(req, res, next);
   });
@@ -1048,7 +1032,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
       }
 
       const owned = await readOwnedState();
-      if (!hasOwnedState(owned)) {
+      if (!decorateSession && !hasOwnedState(owned)) {
         res.end(result.bodyText);
         return;
       }

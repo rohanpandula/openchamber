@@ -810,7 +810,7 @@ export const buildSessionSidebarRowModel = (args: SessionSidebarRowModelArgs): S
     if (!args.chatGroup) return;
     const chatGroup = args.chatGroup;
     const chatsLoading = chatGroup.sessions.length === 0 && args.groupStatusByKey.get('activity:chats')?.state === 'loading';
-    const collapsed = appendActivityHeader('chats', undefined, chatsLoading, () => chatGroup.sessions);
+    const collapsed = appendActivityHeader('chats', chatGroup.label ? { label: chatGroup.label, preview: false } : undefined, chatsLoading, () => chatGroup.sessions);
     if (collapsed) return;
     appendGroup(chatGroup, 'activity:chats', null, true, {
       initial: CHATS_INITIAL_LIMIT, increment: CHATS_INCREMENT, pinnedAlwaysVisible: true,

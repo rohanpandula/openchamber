@@ -62,8 +62,8 @@
     "lint": "oxlint -c ../../oxlint.config.ts --report-unused-disable-directives --ignore-pattern 'resources/**' ."
   },
   "build": {
-    "appId": "dev.openchamber.desktop",
-    "productName": "OpenChamber",
+    "appId": "dev.rohan.openchamber.dsh",
+    "productName": "OpenChamber DSH",
     "asarUnpack": [
       "node_modules/@openchamber/web/build/bin/heavy.cjs",
       "node_modules/@openchamber/web/build/server/lib/heavy-runs/**/*",
@@ -250,7 +250,7 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "openchamber",
+      "owner": "rohanpandula",
       "repo": "openchamber"
     }
   }

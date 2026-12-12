@@ -682,6 +682,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.empty.noMatches.title': 'لا توجد جلسات مطابقة',
   'sessions.sidebar.empty.noMatches.description': 'جرّب عنوانًا أو فرعًا مختلفًا.',
   'sessions.sidebar.activity.chatsTitle': 'المحادثات',
+  'sessions.sidebar.activity.ungroupedTitle': 'غير مجمّعة',
   'sessions.sidebar.activity.chatsEmpty': 'لا توجد محادثات بعد.',
   'sessions.sidebar.timeline.noSessionsYet': 'لا توجد جلسات بعد',
   'chat.chatInput.chooseProject': 'اختر مشروعًا',

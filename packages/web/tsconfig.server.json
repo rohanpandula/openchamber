@@ -19,6 +19,7 @@
   },
   "include": [
     "server/**/*.ts",
+    "deepseek/**/*.js",
     "bin/**/*.ts",
     "bin/cli.js",
     "server/index.js",
